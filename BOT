@@ -1,0 +1,290 @@
+const { Client, GatewayIntentBits, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, PermissionsBitField } = require('discord.js');
+const client = new Client({ 
+    intents: [
+        GatewayIntentBits.Guilds,
+        GatewayIntentBits.GuildMessages,
+        GatewayIntentBits.MessageContent,
+        GatewayIntentBits.GuildMembers
+    ] 
+});
+
+const TOKEN = 'MTQ4NjYyODIxMjAxNTM2NjE4NA.GFODHL.YxIVSPNeDjKTed4IR_21DvNkgL8RMLFNIdyrKc';
+
+// ============================================
+// إعدادات - جميع المعرفات جاهزة
+// ============================================
+
+const CONFIG = {
+    // قناة فتح التذاكر
+    ticketChannelId: '1486619781607198720',
+    
+    // فئة التذاكر
+    ticketCategoryId: '1486623677947842580',
+    
+    // قناة اللوج
+    logChannelId: '1486624537499009054',
+    
+    // أدوار الإدارة (كل الأدوار المسموح لها)
+    adminRoleIds: [
+        '1486573879504670762',  // Admin
+        '1486574032525463662',  // Monster
+        '1486574164344180876'   // Winner
+    ],
+    
+    ticketName: 'تذكرة-{user}',
+    welcomeMessage: 'مرحباً! فريق الدعم سيتواصل معك قريباً.\nيرجى شرح مشكلتك بالتفصيل.'
+};
+
+// تخزين التذاكر
+const tickets = new Map();
+
+// ============================================
+// إرسال لوحة فتح التذاكر
+// ============================================
+
+async function sendTicketPanel(channel) {
+    const embed = new EmbedBuilder()
+        .setColor(0x2b2d31)
+        .setTitle('🎫 نظام الدعم الفني')
+        .setDescription('اضغط على الزر أدناه لفتح تذكرة دعم جديدة\n\nسيتم إنشاء قناة خاصة بك للتواصل مع فريق الدعم.')
+        .addFields(
+            { name: '📌 ملاحظة', value: 'الرجاء عدم فتح أكثر من تذكرة واحدة لنفس المشكلة', inline: false },
+            { name: '⏱️ وقت الرد', value: 'سيتم الرد عليك في أقرب وقت ممكن', inline: true },
+            { name: '🔒 الخصوصية', value: 'التذكرة خاصة بك وفريق الدعم فقط', inline: true }
+        )
+        .setFooter({ text: 'نظام التذاكر', iconURL: client.user.displayAvatarURL() })
+        .setTimestamp();
+
+    const row = new ActionRowBuilder()
+        .addComponents(
+            new ButtonBuilder()
+                .setCustomId('open_ticket')
+                .setLabel('📩 فتح تذكرة')
+                .setStyle(ButtonStyle.Primary)
+                .setEmoji('🎫')
+        );
+
+    await channel.send({ embeds: [embed], components: [row] });
+}
+
+// ============================================
+// إنشاء تذكرة جديدة
+// ============================================
+
+async function createTicket(interaction) {
+    const user = interaction.user;
+    const guild = interaction.guild;
+    
+    if (tickets.has(user.id)) {
+        const existingChannel = guild.channels.cache.get(tickets.get(user.id));
+        if (existingChannel) {
+            return interaction.reply({
+                content: '❌ لديك تذكرة مفتوحة بالفعل!',
+                ephemeral: true
+            });
+        } else {
+            tickets.delete(user.id);
+        }
+    }
+    
+    const channelName = CONFIG.ticketName.replace('{user}', user.username);
+    
+    // إعداد صلاحيات القناة
+    const permissionOverwrites = [
+        {
+            id: guild.id,
+            deny: [PermissionsBitField.Flags.ViewChannel],
+        },
+        {
+            id: user.id,
+            allow: [PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages, PermissionsBitField.Flags.ReadMessageHistory],
+        }
+    ];
+    
+    // إضافة أدوار الإدارة
+    for (const roleId of CONFIG.adminRoleIds) {
+        permissionOverwrites.push({
+            id: roleId,
+            allow: [PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages, PermissionsBitField.Flags.ReadMessageHistory],
+        });
+    }
+    
+    const ticketChannel = await guild.channels.create({
+        name: channelName,
+        type: ChannelType.GuildText,
+        parent: CONFIG.ticketCategoryId,
+        permissionOverwrites: permissionOverwrites
+    });
+    
+    tickets.set(user.id, ticketChannel.id);
+    
+    // منشن الأدوار
+    const roleMentions = CONFIG.adminRoleIds.map(id => `<@&${id}>`).join(' ');
+    
+    const welcomeEmbed = new EmbedBuilder()
+        .setColor(0x2b2d31)
+        .setTitle('🎫 تذكرة دعم جديدة')
+        .setDescription(CONFIG.welcomeMessage)
+        .addFields(
+            { name: '👤 مقدم التذكرة', value: `${user.tag} (${user.id})`, inline: true },
+            { name: '📅 تاريخ الفتح', value: `<t:${Math.floor(Date.now() / 1000)}:F>`, inline: true }
+        )
+        .setFooter({ text: 'لإغلاق التذكرة اضغط على الزر أدناه' })
+        .setTimestamp();
+    
+    const row = new ActionRowBuilder()
+        .addComponents(
+            new ButtonBuilder()
+                .setCustomId(`close_ticket_${ticketChannel.id}`)
+                .setLabel('🔒 إغلاق التذكرة')
+                .setStyle(ButtonStyle.Danger)
+                .setEmoji('🔒')
+        );
+    
+    await ticketChannel.send({
+        content: `<@${user.id}> ${roleMentions}`,
+        embeds: [welcomeEmbed],
+        components: [row]
+    });
+    
+    // تسجيل في اللوج
+    const logChannel = guild.channels.cache.get(CONFIG.logChannelId);
+    if (logChannel) {
+        const logEmbed = new EmbedBuilder()
+            .setColor(0x00ff00)
+            .setTitle('📩 تذكرة جديدة')
+            .addFields(
+                { name: 'مقدم التذكرة', value: user.tag, inline: true },
+                { name: 'القناة', value: `<#${ticketChannel.id}>`, inline: true },
+                { name: 'الوقت', value: `<t:${Math.floor(Date.now() / 1000)}:F>`, inline: true }
+            )
+            .setTimestamp();
+        await logChannel.send({ embeds: [logEmbed] });
+    }
+    
+    await interaction.reply({
+        content: `✅ تم فتح تذكرة! ${ticketChannel}`,
+        ephemeral: true
+    });
+}
+
+// ============================================
+// إغلاق التذكرة
+// ============================================
+
+async function closeTicket(interaction, channelId) {
+    const channel = interaction.channel;
+    const user = interaction.user;
+    
+    const isAdmin = CONFIG.adminRoleIds.some(roleId => interaction.member.roles.cache.has(roleId));
+    const isOwner = channel.permissionsFor(user.id)?.has(PermissionsBitField.Flags.ViewChannel);
+    
+    if (!isAdmin && !isOwner) {
+        return interaction.reply({
+            content: '❌ ليس لديك صلاحية لإغلاق هذه التذكرة!',
+            ephemeral: true
+        });
+    }
+    
+    const confirmEmbed = new EmbedBuilder()
+        .setColor(0xff0000)
+        .setTitle('🔒 تأكيد إغلاق التذكرة')
+        .setDescription('هل أنت متأكد من إغلاق هذه التذكرة؟\n\nسيتم حذف القناة خلال 5 ثوانٍ.')
+        .setTimestamp();
+    
+    const row = new ActionRowBuilder()
+        .addComponents(
+            new ButtonBuilder()
+                .setCustomId(`confirm_close_${channelId}`)
+                .setLabel('✅ تأكيد الإغلاق')
+                .setStyle(ButtonStyle.Danger)
+                .setEmoji('✅'),
+            new ButtonBuilder()
+                .setCustomId(`cancel_close_${channelId}`)
+                .setLabel('❌ إلغاء')
+                .setStyle(ButtonStyle.Secondary)
+                .setEmoji('❌')
+        );
+    
+    await interaction.reply({ embeds: [confirmEmbed], components: [row] });
+}
+
+// ============================================
+// تنفيذ الإغلاق
+// ============================================
+
+async function executeClose(interaction, channelId) {
+    const channel = interaction.channel;
+    const guild = interaction.guild;
+    
+    const messages = [];
+    let lastMessage = await channel.messages.fetch({ limit: 100 });
+    messages.push(...lastMessage.map(m => `[${m.author.tag}] ${m.content}`).reverse());
+    
+    const logChannel = guild.channels.cache.get(CONFIG.logChannelId);
+    if (logChannel && messages.length > 0) {
+        const logEmbed = new EmbedBuilder()
+            .setColor(0xff0000)
+            .setTitle('🔒 تذكرة مغلقة')
+            .addFields(
+                { name: 'القناة', value: channel.name, inline: true },
+                { name: 'تم الإغلاق بواسطة', value: interaction.user.tag, inline: true },
+                { name: 'الوقت', value: `<t:${Math.floor(Date.now() / 1000)}:F>`, inline: true }
+            )
+            .setDescription(`\`\`\`\n${messages.slice(0, 20).join('\n')}\n\`\`\``)
+            .setTimestamp();
+        await logChannel.send({ embeds: [logEmbed] });
+    }
+    
+    await channel.delete();
+    
+    for (const [userId, ticketId] of tickets.entries()) {
+        if (ticketId === channelId) {
+            tickets.delete(userId);
+            break;
+        }
+    }
+}
+
+// ============================================
+// أحداث البوت
+// ============================================
+
+client.once('ready', async () => {
+    console.log(`✅ البوت شغال كـ ${client.user.tag}`);
+    
+    const ticketChannel = client.channels.cache.get(CONFIG.ticketChannelId);
+    if (ticketChannel) {
+        const messages = await ticketChannel.messages.fetch();
+        await ticketChannel.bulkDelete(messages);
+        await sendTicketPanel(ticketChannel);
+    }
+});
+
+client.on('interactionCreate', async (interaction) => {
+    if (!interaction.isButton()) return;
+    
+    if (interaction.customId === 'open_ticket') {
+        await createTicket(interaction);
+    }
+    
+    if (interaction.customId.startsWith('close_ticket_')) {
+        const channelId = interaction.customId.split('_')[2];
+        await closeTicket(interaction, channelId);
+    }
+    
+    if (interaction.customId.startsWith('confirm_close_')) {
+        const channelId = interaction.customId.split('_')[2];
+        await executeClose(interaction, channelId);
+    }
+    
+    if (interaction.customId.startsWith('cancel_close_')) {
+        await interaction.update({
+            content: '✅ تم إلغاء إغلاق التذكرة.',
+            embeds: [],
+            components: []
+        });
+    }
+});
+
+client.login(TOKEN);
